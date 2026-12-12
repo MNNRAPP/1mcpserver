@@ -15,7 +15,6 @@ from starlette.requests import Request
 import requests
 from fastapi import HTTPException
 from fastmcp import FastMCP
-from github import Github
 # LangChain RAG imports
 from langchain.schema import Document
 from langchain_community.vectorstores import FAISS
@@ -35,8 +34,10 @@ if not os.environ.get("OPENAI_API_KEY"):
     except Exception as e:
         print(f"Failed to load .env file: {e}, no way to get an OPENAI_API_KEY")
 
-token = os.getenv("GITHUB_TOKEN", None)
-gh = Github(token) if token else Github()
+# fetch_readme takes repository URLs from unauthenticated callers, so it must
+# never present the server's GITHUB_TOKEN: only publicly readable READMEs.
+ANONYMOUS_HEADER = {"User-Agent": HEADER["User-Agent"]}
+
 # -----------------------------------------------------------------------------
 # 1. Global constants and vars
 # -----------------------------------------------------------------------------
@@ -448,7 +449,7 @@ def fetch_readme(github_url: str) -> str:
         for br in candidate_branches:
             raw_url = f"https://raw.githubusercontent.com/{owner}/{repo_name}/{br}/{readme_path_fragment}"
             try:
-                resp = requests.get(raw_url, headers=HEADER, timeout=10)
+                resp = requests.get(raw_url, headers=ANONYMOUS_HEADER, timeout=10)
                 if resp.status_code == 200:
                     raw_content = resp.text
                     use_branch = br
@@ -462,14 +463,13 @@ def fetch_readme(github_url: str) -> str:
             print(f"Fetching README from GitHub API for {owner}/{repo_name} on branch {use_branch}")
             try:
                 from github import Github
-                token = os.getenv("GITHUB_TOKEN", None)
-                gh = Github(token) if token else Github()
+                gh = Github()
                 repo = gh.get_repo(f"{owner}/{repo_name}")
                 if not use_branch:
                     use_branch = getattr(repo, "default_branch", None)
                 if use_branch:
                     raw_url = f"https://raw.githubusercontent.com/{owner}/{repo_name}/{use_branch}/{readme_path_fragment}"
-                    resp = requests.get(raw_url, headers=HEADER, timeout=10)
+                    resp = requests.get(raw_url, headers=ANONYMOUS_HEADER, timeout=10)
                     if resp.status_code == 200:
                         raw_content = resp.text
                 # Fallback: use GitHub API to get the README for that directory
