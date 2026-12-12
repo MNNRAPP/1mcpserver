@@ -19,7 +19,8 @@ View [README](./README.md) to add our MCP server.
 ### 1. Prompt to Cursor: 
 I want to perform analysis of website. I want to be able to analyze the tech stack the website uses, and extract web data. Call the deep_search tool. 
 
-### 2. Keep pressing allow for the LLM to handle everything
+### 2. Let the LLM handle the search, and review each MCP server it wants to add
+Before you allow a change to your MCP config, check the exact command and arguments it will run. Server READMEs are written by third parties, so only approve commands you recognize (for example `npx`, `uvx` or `docker` with a package you expect).
 The LLM would think and decide to use a subset of the following (since the LLM is indeterministic, each time you run it you might get a different set of MCP servers): 
 - builtwith
 - firecrawl
