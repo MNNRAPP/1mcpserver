@@ -1,5 +1,4 @@
-from scrape import DB_PATH, HEADER
-import requests
+from scrape import DB_PATH, fetch
 import sqlite3
 
 
@@ -10,7 +9,7 @@ def maintain_db(db_path):
     rows = c.fetchall()
     for name, url in rows:
         try:
-            response = requests.get(url, headers=HEADER, timeout=10)
+            response = fetch(url, timeout=10)
             if response.status_code != 200:
                 print(f"Removing {name} ({url}): HTTP {response.status_code}")
                 c.execute('DELETE FROM servers WHERE url = ?', (url,))
