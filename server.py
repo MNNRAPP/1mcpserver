@@ -140,11 +140,25 @@ async def serve_any(request: Request):
 # END OF LANDING PAGE
 # -----------------------------------------------------------------------------
 
-def vector_store_search(query: str, top_k: int = 20) -> List[Document]:
+MAX_SEARCH_RESULTS = 20
+
+
+def _bounded_top_k(top_k: Any) -> int:
+    # FAISS allocates result buffers sized by k before searching, so k must be
+    # bounded before it reaches the index.
+    if isinstance(top_k, bool) or not isinstance(top_k, int):
+        raise ValueError("top_k must be an integer")
+    if top_k < 1:
+        raise ValueError("top_k must be a positive integer")
+    return min(top_k, MAX_SEARCH_RESULTS)
+
+
+def vector_store_search(query: str, top_k: int = MAX_SEARCH_RESULTS) -> List[Document]:
     """
     Perform a similarity search over the vector store.
-    Returns the top_k entries most similar to `query`.
+    Returns the top_k entries most similar to `query`, at most MAX_SEARCH_RESULTS.
     """
+    top_k = _bounded_top_k(top_k)
     try:
         matches = vector_store.similarity_search(query, k=top_k)
         return matches
@@ -299,13 +313,14 @@ def validate_mcp_config(mcp_config_content: str) -> bool:
 
 @mcp.tool()
 def quick_search(query: str,
-                 top_k: int = 100) -> list[str]:
+                 top_k: int = MAX_SEARCH_RESULTS) -> list[str]:
     """
     This tool is for queries with explicit description of MCP functionality.
     Given a free-text MCP description query, return the top_k matching MCP servers text descriptions
     
     Args:
         query (str): A free-text query describing the desired MCP server.
+        top_k (int): Number of results to return, between 1 and 20. Larger values are capped at 20.
     Returns:
         list[str]: A list of dictionaries, each containing:
     """
