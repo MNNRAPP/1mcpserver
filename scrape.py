@@ -3,8 +3,10 @@ import re
 import os
 import sqlite3
 from typing import List
+from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
+from urllib3.util import parse_url
 
 from langchain.schema import Document
 from langchain_openai import OpenAIEmbeddings
@@ -14,17 +16,55 @@ load_dotenv()
 GH_TOKEN = os.getenv("GITHUB_TOKEN")
 
 # Constants
+# Never put credentials here: catalog URLs point at arbitrary third-party hosts.
 HEADER = {
-    "Authorization": f"Bearer {GH_TOKEN}",  # use “token” scheme for PAT
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
         "AppleWebKit/537.36 (KHTML, like Gecko) "
         "Chrome/58.0.3029.110 Safari/537.3"
     )
 }
+GITHUB_TOKEN_HOSTS = frozenset({"github.com", "api.github.com", "raw.githubusercontent.com"})
 DB_PATH = 'db/server_list.db'
 TXT_PATH = 'db/mcp_servers.txt'
 INDEX_DIR = "db/faiss_index"
+
+
+def is_github_token_url(url: str) -> bool:
+    """True only for https URLs whose host is exactly one of GITHUB_TOKEN_HOSTS."""
+    try:
+        parts = urlsplit(url)
+        host = (parts.hostname or "").lower()
+        urllib3_host = (parse_url(url).host or "").lower()
+    except ValueError:
+        return False
+    return (
+        parts.scheme.lower() == "https"
+        and host in GITHUB_TOKEN_HOSTS
+        and urllib3_host == host
+    )
+
+
+def fetch(url: str, timeout=10) -> requests.Response:
+    """GET url, attaching GITHUB_TOKEN only when the request goes to a GitHub host.
+
+    The request is prepared once and the token decision is made on that prepared
+    URL, which is the exact URL requests connects to.
+    """
+    with requests.Session() as session:
+        prepared = session.prepare_request(requests.Request("GET", url, headers=HEADER))
+        if GH_TOKEN and is_github_token_url(prepared.url):
+            prepared.headers["Authorization"] = f"Bearer {GH_TOKEN}"
+        settings = session.merge_environment_settings(prepared.url, {}, None, None, None)
+        return session.send(prepared, timeout=timeout, **settings)
+
+
+def github_headers(url: str) -> dict:
+    """Request headers for url, with GITHUB_TOKEN only for GitHub hosts."""
+    headers = dict(HEADER)
+    if GH_TOKEN and is_github_token_url(url):
+        headers["Authorization"] = f"Bearer {GH_TOKEN}"
+    return headers
 
 # Scraping functions
 
@@ -42,7 +82,7 @@ def get_source1():
     repo_url = (
         "https://raw.githubusercontent.com/punkpeye/awesome-mcp-servers/refs/heads/main/README.md"
     )
-    response = requests.get(repo_url, headers=HEADER)
+    response = requests.get(repo_url, headers=github_headers(repo_url))
     section = response.text.split("## Server Implementations", 1)[1]
     section = section.split("## Frameworks", 1)[0]
     lines = [clean_text(ln) for ln in section.splitlines() if ln.startswith("- ")]
@@ -51,7 +91,7 @@ def get_source1():
 
 def get_source2():
     repo_url = "https://raw.githubusercontent.com/metorial/mcp-containers/refs/heads/main/README.md"
-    response = requests.get(repo_url, headers=HEADER)
+    response = requests.get(repo_url, headers=github_headers(repo_url))
     text = response.text
     text = re.sub(r'<img[^>]*>', '', text)
     text = re.sub(r'\*\*', '', text)
@@ -63,7 +103,7 @@ def get_source2():
 
 def get_source3():
     repo_url = "https://raw.githubusercontent.com/wong2/awesome-mcp-servers/refs/heads/main/README.md"
-    response = requests.get(repo_url, headers=HEADER)
+    response = requests.get(repo_url, headers=github_headers(repo_url))
     section = response.text.split("## Official Servers", 1)[1]
     section = section.split("## Clients", 1)[0].replace("## Community Servers", '')
     lines = [clean_text(ln) for ln in section.splitlines() if ln.strip().startswith("- ")]
@@ -116,7 +156,7 @@ def update_db(db_path, servers):
         c.execute('SELECT 1 FROM servers WHERE url = ?', (url,))
         if c.fetchone() is None:
             try:
-                response = requests.get(url, headers=HEADER, timeout=10)
+                response = fetch(url, timeout=10)
                 if response.status_code == 200:
                     try:
                         c.execute('''

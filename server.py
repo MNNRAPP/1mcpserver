@@ -21,7 +21,7 @@ from langchain.schema import Document
 from langchain_community.vectorstores import FAISS
 from langchain_openai import OpenAIEmbeddings
 
-from scrape import INDEX_DIR, DB_PATH, HEADER
+from scrape import INDEX_DIR, DB_PATH, fetch
 
 DOCS_DIR = Path(__file__).parent / "docs"
 
@@ -448,7 +448,7 @@ def fetch_readme(github_url: str) -> str:
         for br in candidate_branches:
             raw_url = f"https://raw.githubusercontent.com/{owner}/{repo_name}/{br}/{readme_path_fragment}"
             try:
-                resp = requests.get(raw_url, headers=HEADER, timeout=10)
+                resp = fetch(raw_url, timeout=10)
                 if resp.status_code == 200:
                     raw_content = resp.text
                     use_branch = br
@@ -469,7 +469,7 @@ def fetch_readme(github_url: str) -> str:
                     use_branch = getattr(repo, "default_branch", None)
                 if use_branch:
                     raw_url = f"https://raw.githubusercontent.com/{owner}/{repo_name}/{use_branch}/{readme_path_fragment}"
-                    resp = requests.get(raw_url, headers=HEADER, timeout=10)
+                    resp = fetch(raw_url, timeout=10)
                     if resp.status_code == 200:
                         raw_content = resp.text
                 # Fallback: use GitHub API to get the README for that directory
