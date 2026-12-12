@@ -10,7 +10,6 @@ import os
 from pathlib import Path
 
 from fastmcp import FastMCP
-from fastapi.responses import FileResponse, PlainTextResponse
 from starlette.requests import Request
 import requests
 from fastapi import HTTPException
@@ -21,6 +20,7 @@ from langchain.schema import Document
 from langchain_community.vectorstores import FAISS
 from langchain_openai import OpenAIEmbeddings
 
+from docs_hosting import serve_docs_file
 from scrape import INDEX_DIR, DB_PATH, HEADER
 
 DOCS_DIR = Path(__file__).parent / "docs"
@@ -98,19 +98,13 @@ API_KEY_PATTERN_RE = re.compile(
 # LANDING PAGE
 # -----------------------------------------------------------------------------
 
-def _file_or_404(p: Path):
-    if p.is_file():
-        # Add a tiny bit of caching for static assets
-        headers = {}
-        if any(part == "_next" for part in p.parts):
-            headers["Cache-Control"] = "public, max-age=31536000, immutable"
-        return FileResponse(p, headers=headers)
-    return PlainTextResponse("Not Found", status_code=404)
+def _file_or_404(rel_path: str):
+    return serve_docs_file(DOCS_DIR, rel_path)
 
 
 @mcp.custom_route("/", methods=["GET"])
 async def serve_root(_: Request):
-    return _file_or_404(DOCS_DIR / "index.html")
+    return _file_or_404("index.html")
 
 @mcp.custom_route("/_next/{rest:path}", methods=["GET"])
 async def serve_next(request: Request):
@@ -120,7 +114,7 @@ async def serve_next(request: Request):
     rest = request.path_params.get("rest", "")
     print(request.path_params)
     print(f"Serving _next file: {rest}")
-    return _file_or_404(DOCS_DIR / f"_next/{rest}")
+    return _file_or_404(f"_next/{rest}")
 
 
 # Serve any other file that lives under docs/ (images, css, js, favicon, etc.)
@@ -129,12 +123,12 @@ async def serve_next(request: Request):
 async def serve_any(request: Request):
     # Try exact file first
     rest = request.path_params.get("rest", "")
-    file_resp = _file_or_404(DOCS_DIR / rest)
+    file_resp = _file_or_404(rest)
     if file_resp.status_code == 200:
         return file_resp
     # Optional SPA-style fallback: if you want unknown paths to render index.html
     # (useful if you have client-side routing)
-    # return _file_or_404(_safe_path("index.html"))
+    # return _file_or_404("index.html")
     return file_resp
 # -----------------------------------------------------------------------------
 # END OF LANDING PAGE
