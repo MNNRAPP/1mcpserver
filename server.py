@@ -10,7 +10,7 @@ import os
 from pathlib import Path
 
 from fastmcp import FastMCP
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.responses import PlainTextResponse
 from starlette.requests import Request
 import requests
 from fastapi import HTTPException
@@ -21,6 +21,7 @@ from langchain.schema import Document
 from langchain_community.vectorstores import FAISS
 from langchain_openai import OpenAIEmbeddings
 
+from docs_files import FullFileResponse
 from scrape import INDEX_DIR, DB_PATH, HEADER
 
 DOCS_DIR = Path(__file__).parent / "docs"
@@ -104,7 +105,7 @@ def _file_or_404(p: Path):
         headers = {}
         if any(part == "_next" for part in p.parts):
             headers["Cache-Control"] = "public, max-age=31536000, immutable"
-        return FileResponse(p, headers=headers)
+        return FullFileResponse(p, headers=headers)
     return PlainTextResponse("Not Found", status_code=404)
 
 
