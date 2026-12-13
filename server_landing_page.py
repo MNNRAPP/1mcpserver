@@ -23,8 +23,10 @@ import os
 from pathlib import Path
 
 from fastmcp import FastMCP
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.responses import PlainTextResponse
 from starlette.requests import Request
+
+from docs_files import FullFileResponse
 
 mcp = FastMCP(name="1mcpserver", version="0.1.0")
 DOCS_DIR = Path(__file__).parent / "docs"
@@ -36,7 +38,7 @@ def _file_or_404(p: Path):
         headers = {}
         if any(part == "_next" for part in p.parts):
             headers["Cache-Control"] = "public, max-age=31536000, immutable"
-        return FileResponse(p, headers=headers)
+        return FullFileResponse(p, headers=headers)
     return PlainTextResponse("Not Found", status_code=404)
 
 
