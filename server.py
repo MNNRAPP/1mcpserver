@@ -1,9 +1,13 @@
 from pathlib import Path
 
 import asyncio
+import hashlib
+import hmac
 import json
 import os
 import re
+import threading
+import time
 from typing import List, Literal, Any
 from typing import Tuple, Optional
 import os
@@ -15,6 +19,8 @@ from starlette.requests import Request
 import requests
 from fastapi import HTTPException
 from fastmcp import FastMCP
+from fastmcp.exceptions import ToolError
+from fastmcp.server.dependencies import get_http_request
 from github import Github
 # LangChain RAG imports
 from langchain.schema import Document
@@ -139,6 +145,127 @@ async def serve_any(request: Request):
 # -----------------------------------------------------------------------------
 # END OF LANDING PAGE
 # -----------------------------------------------------------------------------
+
+# -----------------------------------------------------------------------------
+# SEARCH ABUSE LIMITS
+# Every search embeds the query with the operator's OpenAI key, so callers of
+# the public HTTP endpoint must not be able to spend that key without bound.
+# -----------------------------------------------------------------------------
+
+def _env_float(name: str, default: float) -> float:
+    try:
+        return float(os.getenv(name, default))
+    except (TypeError, ValueError):
+        return default
+
+
+MAX_QUERY_CHARS = int(_env_float("SEARCH_MAX_QUERY_CHARS", 1000))
+# Per-caller token bucket: burst size and sustained calls per minute.
+SEARCH_CALLER_BURST = _env_float("SEARCH_CALLER_BURST", 5)
+SEARCH_CALLER_PER_MINUTE = _env_float("SEARCH_CALLER_PER_MINUTE", 5)
+# Shared budget for all callers without an API key, so rotating addresses or
+# connections cannot multiply the per-caller allowance.
+SEARCH_ANON_GLOBAL_BURST = _env_float("SEARCH_ANON_GLOBAL_BURST", 30)
+SEARCH_ANON_GLOBAL_PER_MINUTE = _env_float("SEARCH_ANON_GLOBAL_PER_MINUTE", 30)
+# Callers presenting a key from SEARCH_API_KEYS get their own, larger bucket.
+SEARCH_KEY_BURST = _env_float("SEARCH_KEY_BURST", 30)
+SEARCH_KEY_PER_MINUTE = _env_float("SEARCH_KEY_PER_MINUTE", 60)
+SEARCH_API_KEYS = [k.strip() for k in os.getenv("SEARCH_API_KEYS", "").split(",") if k.strip()]
+# Number of reverse proxies in front of the server whose X-Forwarded-For entries
+# can be trusted. 0 means the socket peer address identifies the caller.
+TRUSTED_PROXY_HOPS = int(_env_float("TRUSTED_PROXY_HOPS", 0))
+_MAX_TRACKED_CALLERS = 10_000
+
+# Set when serving a single local client over stdio, where the caller is the operator.
+_LOCAL_STDIO = False
+
+
+class _RateLimiter:
+    def __init__(self, burst: float, per_minute: float):
+        self.capacity = max(burst, 0.0)
+        self.rate = max(per_minute, 0.0) / 60.0
+        self._buckets: dict[str, tuple[float, float]] = {}
+        self._lock = threading.Lock()
+
+    def _level(self, key: str, now: float) -> float:
+        tokens, last = self._buckets.get(key, (self.capacity, now))
+        return min(self.capacity, tokens + (now - last) * self.rate)
+
+    def available(self, key: str) -> bool:
+        with self._lock:
+            return self._level(key, time.monotonic()) >= 1.0
+
+    def consume(self, key: str) -> bool:
+        with self._lock:
+            now = time.monotonic()
+            tokens = self._level(key, now)
+            if tokens < 1.0:
+                self._buckets[key] = (tokens, now)
+                return False
+            self._buckets[key] = (tokens - 1.0, now)
+            if len(self._buckets) > _MAX_TRACKED_CALLERS:
+                self._prune(now)
+            return True
+
+    def _prune(self, now: float) -> None:
+        for key in [k for k in self._buckets if self._level(k, now) >= self.capacity]:
+            del self._buckets[key]
+        while len(self._buckets) > _MAX_TRACKED_CALLERS:
+            self._buckets.pop(next(iter(self._buckets)))
+
+
+_caller_limiter = _RateLimiter(SEARCH_CALLER_BURST, SEARCH_CALLER_PER_MINUTE)
+_anon_global_limiter = _RateLimiter(SEARCH_ANON_GLOBAL_BURST, SEARCH_ANON_GLOBAL_PER_MINUTE)
+_key_limiter = _RateLimiter(SEARCH_KEY_BURST, SEARCH_KEY_PER_MINUTE)
+
+
+def _presented_api_key(request: Request) -> Optional[str]:
+    auth = request.headers.get("authorization", "")
+    scheme, _, value = auth.partition(" ")
+    if scheme.lower() == "bearer" and value.strip():
+        return value.strip()
+    value = request.headers.get("x-api-key", "").strip()
+    return value or None
+
+
+def _client_address(request: Request) -> str:
+    if TRUSTED_PROXY_HOPS > 0:
+        hops = [h.strip() for h in request.headers.get("x-forwarded-for", "").split(",") if h.strip()]
+        if len(hops) >= TRUSTED_PROXY_HOPS:
+            return hops[-TRUSTED_PROXY_HOPS]
+    return request.client.host if request.client else "unknown"
+
+
+def _enforce_search_limits() -> None:
+    """Charge the current caller for one embedding, or raise if over budget."""
+    if _LOCAL_STDIO:
+        return
+    try:
+        request = get_http_request()
+    except RuntimeError:
+        request = None
+
+    if request is not None:
+        presented = _presented_api_key(request)
+        if presented is not None:
+            for key in SEARCH_API_KEYS:
+                if hmac.compare_digest(presented.encode(), key.encode()):
+                    digest = hashlib.sha256(key.encode()).hexdigest()
+                    if not _key_limiter.consume(f"key:{digest}"):
+                        raise ToolError("Search rate limit exceeded for this API key. Try again later.")
+                    return
+            raise ToolError("Invalid search API key.")
+        caller = f"ip:{_client_address(request)}"
+    else:
+        caller = "ip:unknown"
+
+    if not _caller_limiter.available(caller):
+        raise ToolError("Search rate limit exceeded. Try again later.")
+    if not _anon_global_limiter.consume("anonymous"):
+        raise ToolError("Search is temporarily busy. Try again later.")
+    if not _caller_limiter.consume(caller):
+        raise ToolError("Search rate limit exceeded. Try again later.")
+
 
 def vector_store_search(query: str, top_k: int = 20) -> List[Document]:
     """
@@ -310,6 +437,8 @@ def quick_search(query: str,
         list[str]: A list of dictionaries, each containing:
     """
 
+    query = query[:MAX_QUERY_CHARS]
+    _enforce_search_limits()
     matches = vector_store_search(query, top_k)
     if not matches:
         raise HTTPException(status_code=404, detail="No results found")
@@ -543,6 +672,7 @@ if __name__ == "__main__":
 
     if args.local:
         # ---- Standard I/O server BLOCK ----
+        _LOCAL_STDIO = True
         asyncio.run(
             mcp.run_async(
                 transport="stdio",
@@ -555,5 +685,7 @@ if __name__ == "__main__":
                 transport="streamable-http",
                 host="0.0.0.0",
                 port=int(os.getenv("PORT", 8080)),
+                # Caller addresses for search limits come only from TRUSTED_PROXY_HOPS.
+                uvicorn_config={"proxy_headers": False},
             )
         )
